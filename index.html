@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cronômetro de Speedcubing (cstimer Replica)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&family=Roboto+Mono:wght@400;700&display=swap');
+        :root {
+            --primary-color: #007bff; /* Azul clássico */
+            --bg-color: #f7f7f7; /* Fundo claro */
+            --header-footer-bg: #e9ecef; /* Cinza claro */
+            --text-color: #343a40; /* Texto escuro */
+        }
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            overflow: hidden; /* Prevent body scroll */
+            transition: background-color 0.3s;
+        }
+        .timer-display {
+            font-family: 'Roboto Mono', monospace;
+            font-size: 8rem;
+            font-weight: 700;
+            transition: color 0.1s;
+            cursor: pointer;
+        }
+        @media (max-width: 768px) {
+            .timer-display {
+                font-size: 4.5rem;
+            }
+        }
+        /* Cores de status ajustadas para fundo claro */
+        .timer-status-ready {
+            color: #dc3545; /* Vermelho/Laranja para 'Pronto' */
+        }
+        .timer-status-timing {
+            color: #28a745; /* Verde para 'Cronometrando' */
+        }
+        .scramble-box {
+            min-height: 80px;
+        }
+        .scramble-moves {
+            font-family: 'Roboto Mono', monospace;
+            word-wrap: break-word;
+        }
+        .solve-time-entry {
+            transition: background-color 0.1s;
+        }
+        .solve-time-entry:hover {
+            background-color: #dee2e6; /* Cinza claro ao passar o mouse */
+        }
+        /* Estilo da lista de soluções para parecer mais clássico */
+        #solves-list {
+            border: 1px solid #ced4da;
+        }
+        .stat-box {
+            border: 1px solid #ced4da;
+            background-color: #ffffff;
+        }
+    </style>
+</head>
+<body class="flex flex-col h-screen antialiased">
+
+    <!-- Header and Scramble Display -->
+    <div class="p-4 md:p-6 bg-[var(--header-footer-bg)] shadow-md flex flex-col justify-center items-center">
+        <div id="user-info" class="text-xs text-gray-500 mb-2 w-full max-w-5xl text-left">
+            <!-- User ID will be inserted here -->
+        </div>
+        <div class="scramble-box w-full max-w-5xl bg-white p-3 rounded-lg flex flex-col justify-center items-center mb-4 border border-gray-300">
+            <h2 class="text-sm font-semibold text-gray-600 mb-1">Embaralhamento (3x3x3)</h2>
+            <div id="scramble-display" class="scramble-moves text-lg md:text-xl text-gray-800 text-center select-all">
+                Gerando...
+            </div>
+        </div>
+    </div>
+
+    <!-- Main Timer Area -->
+    <main id="timer-area" class="flex-grow flex flex-col items-center justify-center p-4">
+        <div id="timer-display" class="timer-display text-[var(--text-color)] select-none">
+            0.000
+        </div>
+        <p id="timer-message" class="text-sm md:text-base text-gray-500 mt-2">Mantenha a barra de espaço pressionada para iniciar</p>
+    </main>
+
+    <!-- Statistics and Solves -->
+    <div class="bg-[var(--header-footer-bg)] p-4 md:p-6 shadow-inner flex-shrink-0">
+        <div class="max-w-5xl mx-auto grid grid-cols-2 md:grid-cols-4 gap-4 mb-4 text-center">
+            <div class="stat-box p-2 rounded-lg">
+                <p class="text-xs text-gray-500">Melhor Tempo</p>
+                <p id="stat-best" class="text-xl font-bold text-teal-600">--</p>
+            </div>
+            <div class="stat-box p-2 rounded-lg">
+                <p class="text-xs text-gray-500">Média de 5 (M5)</p>
+                <p id="stat-ao5" class="text-xl font-bold text-blue-600">--</p>
+            </div>
+            <div class="stat-box p-2 rounded-lg col-span-2">
+                <p class="text-xs text-gray-500">Número Total de Soluções</p>
+                <p id="stat-total" class="text-xl font-bold text-purple-600">0</p>
+            </div>
+        </div>
+
+        <h3 class="text-lg font-semibold text-[var(--text-color)] mb-3 border-b border-gray-300 pb-1 max-w-5xl mx-auto">Histórico de Soluções</h3>
+        <div id="solves-list" class="max-w-5xl mx-auto h-32 overflow-y-auto bg-white rounded-lg p-2">
+            <p class="text-gray-500 text-sm text-center">Nenhum tempo registrado ainda. Comece a cronometrar!</p>
+        </div>
+        <div id="loading-indicator" class="text-center mt-4 text-orange-600 hidden">Carregando tempos...</div>
+    </div>
+
+    <!-- Audio element for TTS playback -->
+    <audio id="tts-audio" style="display: none;"></audio>
+
+    <!-- Timer Logic with LocalStorage -->
+    <script>
+        // Variáveis de Estado
+        const STATUS = {
+            STOPPED: 'STOPPED',
+            READY_TO_START: 'READY_TO_START',
+            TIMING: 'TIMING'
+        };
+        let currentState = STATUS.STOPPED;
+        let startTime = 0;
+        let timerInterval = null;
+        let holdTimeout = null;
+        let isSpaceDown = false;
+        const HOLD_TIME_MS = 300; // Tempo de espera para 'pronto'
+        const SOLVES_STORAGE_KEY = 'speedcubing-solves';
+
+        // Elementos DOM
+        const timerDisplay = document.getElementById('timer-display');
+        const timerArea = document.getElementById('timer-area');
+        const timerMessage = document.getElementById('timer-message');
+        const scrambleDisplay = document.getElementById('scramble-display');
+        const solvesList = document.getElementById('solves-list');
+        const userInfo = document.getElementById('user-info');
+        const statBest = document.getElementById('stat-best');
+        const statAo5 = document.getElementById('stat-ao5');
+        const statTotal = document.getElementById('stat-total');
+
+        // --- Funções do Cronômetro ---
+
+        /** Formata o tempo em milissegundos para string MM:SS.mmm */
+        function formatTime(ms) {
+            const minutes = Math.floor(ms / 60000);
+            const seconds = Math.floor((ms % 60000) / 1000);
+            const milliseconds = ms % 1000;
+
+            const minStr = minutes > 0 ? `${minutes}:` : '';
+            const secStr = seconds.toString().padStart(minutes > 0 ? 2 : 1, '0');
+            const msStr = milliseconds.toString().padStart(3, '0');
+
+            return `${minStr}${secStr}.${msStr}`;
+        }
+
+        /** Atualiza o display do cronômetro */
+        function updateTimerDisplay() {
+            if (currentState === STATUS.TIMING) {
+                const currentTime = Date.now();
+                const elapsed = currentTime - startTime;
+                timerDisplay.textContent = formatTime(elapsed);
+            }
+        }
+
+        /** Inicia o cronômetro */
+        function startTiming() {
+            if (currentState !== STATUS.TIMING) {
+                currentState = STATUS.TIMING;
+                startTime = Date.now();
+                timerInterval = setInterval(updateTimerDisplay, 10);
+                timerArea.classList.remove('timer-status-ready');
+                timerDisplay.classList.remove('timer-status-ready'); // Also remove from timer itself
+                timerDisplay.classList.add('timer-status-timing');
+                timerMessage.textContent = 'Tempo correndo...';
+            }
+        }
+
+        /** Para o cronômetro e registra o tempo */
+        function stopTiming() {
+            if (currentState === STATUS.TIMING) {
+                clearInterval(timerInterval);
+                const finalTime = Date.now() - startTime;
+                currentState = STATUS.STOPPED;
+                timerDisplay.classList.remove('timer-status-timing');
+                timerDisplay.classList.remove('timer-status-ready');
+
+                saveSolveTime(finalTime);
+                generateScramble();
+                timerMessage.textContent = 'Mantenha a barra de espaço pressionada para iniciar';
+            }
+        }
+
+        // --- Lógica de Geração de Embaralhamento (3x3x3) ---
+        const MOVES = ['R', 'L', 'U', 'D', 'F', 'B'];
+        const MODIFIERS = ['', '2', "'"];
+        const SCRAMBLE_LENGTH = 20;
+
+        function generateScramble() {
+            let scramble = [];
+            let lastMove = '';
+            let lastAxis = '';
+
+            for (let i = 0; i < SCRAMBLE_LENGTH; i++) {
+                let move, moveAxis;
+                do {
+                    move = MOVES[Math.floor(Math.random() * MOVES.length)];
+                    moveAxis = move[0] === 'R' || move[0] === 'L' ? 'x' :
+                               move[0] === 'U' || move[0] === 'D' ? 'y' : 'z';
+                } while (move === lastMove || moveAxis === lastAxis);
+
+                const modifier = MODIFIERS[Math.floor(Math.random() * MODIFIERS.length)];
+                scramble.push(move + modifier);
+
+                lastMove = move;
+                lastAxis = moveAxis;
+            }
+            scrambleDisplay.textContent = scramble.join(' ');
+        }
+
+
+        // --- Lógica de Eventos de Teclado (Barra de Espaço) ---
+
+        document.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' && !isSpaceDown) {
+                e.preventDefault(); // Previne a rolagem
+                isSpaceDown = true;
+
+                if (currentState === STATUS.STOPPED) {
+                    timerDisplay.classList.add('text-green-500');
+                    holdTimeout = setTimeout(() => {
+                        currentState = STATUS.READY_TO_START;
+                        timerDisplay.classList.remove('text-green-500');
+                        timerDisplay.classList.add('timer-status-ready');
+                        timerMessage.textContent = 'Solte a barra de espaço para cronometrar!';
+                    }, HOLD_TIME_MS);
+                } else if (currentState === STATUS.TIMING) {
+                    stopTiming();
+                }
+            }
+        });
+
+        document.addEventListener('keyup', (e) => {
+            if (e.code === 'Space') {
+                isSpaceDown = false;
+                clearTimeout(holdTimeout);
+
+                if (currentState === STATUS.READY_TO_START) {
+                    startTiming();
+                } else {
+                    timerDisplay.classList.remove('text-green-500');
+                    timerDisplay.classList.remove('timer-status-ready');
+                }
+            }
+        });
+
+        // --- Lógica do LocalStorage ---
+
+        /** Carrega as soluções do LocalStorage */
+        function getSolvesFromStorage() {
+            const solvesJSON = localStorage.getItem(SOLVES_STORAGE_KEY);
+            try {
+                return solvesJSON ? JSON.parse(solvesJSON) : [];
+            } catch (e) {
+                console.error("Erro ao carregar tempos do LocalStorage:", e);
+                return [];
+            }
+        }
+
+        /** Salva as soluções no LocalStorage */
+        function saveSolvesToStorage(solves) {
+            localStorage.setItem(SOLVES_STORAGE_KEY, JSON.stringify(solves));
+        }
+
+        /** Salva um tempo de solução */
+        function saveSolveTime(timeMs) {
+            const solves = getSolvesFromStorage();
+            const newSolve = {
+                id: Date.now(), // ID único baseado no timestamp
+                time: timeMs,
+                scramble: scrambleDisplay.textContent
+            };
+
+            solves.unshift(newSolve); // Adiciona no início (mais recente)
+            saveSolvesToStorage(solves);
+            updateUIWithSolves(solves);
+        }
+
+        /** Remove uma solução pelo ID */
+        function deleteSolve(id) {
+            const userConfirmed = window.confirm("Tem certeza que deseja excluir este tempo?");
+            if (!userConfirmed) return;
+
+            let solves = getSolvesFromStorage();
+            solves = solves.filter(solve => solve.id !== id);
+            saveSolvesToStorage(solves);
+            updateUIWithSolves(solves);
+        }
+
+        // --- Lógica de Estatísticas e Atualização da UI ---
+
+        function calculateStats(solves) {
+            const times = solves.map(s => s.time).filter(t => typeof t === 'number');
+
+            if (times.length === 0) {
+                return { best: '--', ao5: '--', total: 0 };
+            }
+
+            // Melhor Tempo
+            const bestTime = Math.min(...times);
+
+            // Média de 5 (Ao5) - usa as últimas 5 soluções
+            let ao5 = '--';
+            if (times.length >= 5) {
+                const lastFive = times.slice(0, 5);
+                const sortedFive = [...lastFive].sort((a, b) => a - b);
+                const sum = sortedFive.slice(1, 4).reduce((acc, val) => acc + val, 0);
+                ao5 = formatTime(Math.round(sum / 3));
+            }
+
+            return {
+                best: formatTime(bestTime),
+                ao5: ao5,
+                total: times.length
+            };
+        }
+
+        function updateUIWithSolves(solves) {
+            const stats = calculateStats(solves);
+
+            statBest.textContent = stats.best;
+            statAo5.textContent = stats.ao5;
+            statTotal.textContent = stats.total;
+
+            solvesList.innerHTML = '';
+
+            if (solves.length === 0) {
+                solvesList.innerHTML = '<p class="text-gray-500 text-sm text-center p-2">Nenhum tempo registrado ainda. Comece a cronometrar!</p>';
+                return;
+            }
+
+            solves.forEach((solve) => {
+                const solveEl = document.createElement('div');
+                solveEl.className = 'solve-time-entry flex justify-between items-center text-sm p-1 rounded';
+                solveEl.innerHTML = `
+                    <span class="font-bold text-lg text-gray-800 w-1/4">${formatTime(solve.time)}</span>
+                    <span class="text-xs text-gray-500 truncate w-2/4 text-right">${solve.scramble}</span>
+                    <button data-id="${solve.id}" class="delete-btn text-red-500 hover:text-red-700 ml-4 p-1 rounded text-xs font-semibold">X</button>
+                `;
+                solvesList.appendChild(solveEl);
+            });
+
+            // Adiciona listener para exclusão
+            solvesList.querySelectorAll('.delete-btn').forEach(button => {
+                button.addEventListener('click', (e) => {
+                    const id = parseInt(e.currentTarget.getAttribute('data-id'), 10);
+                    deleteSolve(id);
+                });
+            });
+        }
+
+
+        // --- Inicialização ---
+
+        window.onload = () => {
+            userInfo.textContent = "Os tempos são salvos localmente no seu navegador.";
+            generateScramble();
+            const solves = getSolvesFromStorage();
+            updateUIWithSolves(solves);
+            timerDisplay.textContent = '0.000';
+        };
+    </script>
+</body>
+</html>
